@@ -51,7 +51,11 @@ class Arch_Add:
         import Arch
 
         sel = FreeCADGui.Selection.getSelection()
-        if Draft.getType(sel[-1]) == "Space":
+        has_face_subelements = any(
+            any("Face" in sub for sub in item.SubElementNames)
+            for item in FreeCADGui.Selection.getSelectionEx()[:-1]
+        )
+        if Draft.getType(sel[-1]) == "Space" and has_face_subelements:
             FreeCAD.ActiveDocument.openTransaction(translate("Arch", "Add space boundary"))
             FreeCADGui.addModule("Arch")
             FreeCADGui.doCommand(
@@ -59,6 +63,17 @@ class Arch_Add:
                 + sel[-1].Name
                 + ", FreeCADGui.Selection.getSelectionEx() )"
             )
+        elif Draft.getType(sel[-1]) == "Space":
+            FreeCAD.ActiveDocument.openTransaction(translate("Arch", "Add to space"))
+            space = sel.pop()
+            for o in sel:
+                FreeCADGui.doCommand(
+                    "FreeCAD.ActiveDocument."
+                    + space.Name
+                    + ".addObject(FreeCAD.ActiveDocument."
+                    + o.Name
+                    + ")"
+                )            
         elif Draft.getType(sel[-1]).startswith("Ifc"):
             FreeCADGui.addModule("nativeifc.ifc_tools")
             for s in sel[:-1]:
@@ -108,7 +123,22 @@ class Arch_Remove:
         import Draft
 
         sel = FreeCADGui.Selection.getSelection()
-        if Draft.getType(sel[-1]) == "Space":
+        is_space_boundary = False
+        if len(sel) > 1 and Draft.getType(sel[-1]) == "Space":
+            boundaries = [
+                b[0]
+                for b in getattr(sel[-1], "Boundaries", [])
+                if isinstance(b, (tuple, list))
+            ]
+            if any(o in boundaries for o in sel[:-1]):
+                is_space_boundary = True
+            elif any(
+                any("Face" in sub for sub in item.SubElementNames)
+                for item in FreeCADGui.Selection.getSelectionEx()[:-1]
+            ):
+                is_space_boundary = True
+
+        if Draft.getType(sel[-1]) == "Space" and is_space_boundary:
             FreeCAD.ActiveDocument.openTransaction(translate("Arch", "Remove space boundary"))
             FreeCADGui.addModule("Arch")
             FreeCADGui.doCommand(
@@ -116,6 +146,17 @@ class Arch_Remove:
                 + sel[-1].Name
                 + ", FreeCADGui.Selection.getSelection() )"
             )
+        elif len(sel) > 1 and Draft.getType(sel[-1]) == "Space":
+            FreeCAD.ActiveDocument.openTransaction(translate("Arch", "Remove from space"))
+            space = sel.pop()
+            for o in sel:
+                FreeCADGui.doCommand(
+                    "FreeCAD.ActiveDocument."
+                    + space.Name
+                    + ".removeObject(FreeCAD.ActiveDocument."
+                    + o.Name
+                    + ")"
+                )            
         elif Draft.getType(sel[-1]).startswith("Ifc"):
             FreeCADGui.addModule("nativeifc.ifc_tools")
             for s in sel[:-1]:
