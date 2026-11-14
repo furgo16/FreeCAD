@@ -186,6 +186,8 @@ class _Space(ArchComponent.Component):
 
         ArchComponent.Component.__init__(self, obj)
         self.Type = "Space"
+        if not obj.hasExtension("App::GroupExtension"):
+            obj.addExtension("App::GroupExtensionPython")
         self.setProperties(obj)
         obj.IfcType = "Space"
         obj.CompositionType = "ELEMENT"
@@ -235,7 +237,7 @@ class _Space(ArchComponent.Component):
                 QT_TRANSLATE_NOOP("App::Property", "The finishing of the ceiling of this space"),
                 locked=True,
             )
-        if not "Group" in pl:
+        if not "Group" in pl and not obj.hasExtension("App::GroupExtension"):
             obj.addProperty(
                 "App::PropertyLinkList",
                 "Group",
@@ -341,6 +343,8 @@ class _Space(ArchComponent.Component):
     def onDocumentRestored(self, obj):
 
         ArchComponent.Component.onDocumentRestored(self, obj)
+        if not obj.hasExtension("App::GroupExtension"):
+            obj.addExtension("App::GroupExtensionPython")        
         self.setProperties(obj)
 
     def loads(self, state):
@@ -408,10 +412,26 @@ class _Space(ArchComponent.Component):
     def addObject(self, obj, child):
         "Adds an object to this Space"
 
-        if not child in obj.Group:
-            g = obj.Group
-            g.append(child)
-            obj.Group = g
+        if hasattr(obj, "hasObject"):
+            if not obj.hasObject(child):
+                obj.addObject(child)
+        else:
+            if not child in obj.Group:
+                g = obj.Group
+                g.append(child)
+                obj.Group = g
+
+    def removeObject(self, obj, child):
+        "Removes an object from this Space"
+
+        if hasattr(obj, "hasObject"):
+            if obj.hasObject(child):
+                obj.removeObject(child)
+        else:
+            if child in obj.Group:
+                g = obj.Group
+                g.remove(child)
+                obj.Group = g
 
     def getShape(self, obj):
         "computes a shape from a base shape and/or boundary faces"
@@ -544,6 +564,8 @@ class _ViewProviderSpace(ArchComponent.ViewProviderComponent):
 
     def __init__(self, vobj):
 
+        if vobj and not vobj.hasExtension("Gui::ViewProviderGroupExtension"):
+            vobj.addExtension("Gui::ViewProviderGroupExtensionPython")        
         ArchComponent.ViewProviderComponent.__init__(self, vobj)
         self.setProperties(vobj)
         vobj.Transparency = params.get_param_arch("defaultSpaceTransparency")
@@ -661,6 +683,8 @@ class _ViewProviderSpace(ArchComponent.ViewProviderComponent):
 
     def onDocumentRestored(self, vobj):
 
+        if vobj and not vobj.hasExtension("Gui::ViewProviderGroupExtension"):
+            vobj.addExtension("Gui::ViewProviderGroupExtensionPython")        
         self.setProperties(vobj)
 
     def getIcon(self):
