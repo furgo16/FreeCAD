@@ -51,6 +51,53 @@ else:
     # \endcond
 
 
+def _getClearancePrisms(obj):
+    """Return local-coordinate bounds for each nonzero equipment clearance."""
+    if not obj.Shape or obj.Shape.isNull():
+        return {}
+
+    shape = obj.Shape.copy()
+    shape.transformShape(obj.Placement.inverse().toMatrix(), True)
+    bounds = shape.BoundBox
+    bounds_min = [bounds.XMin, bounds.YMin, bounds.ZMin]
+    bounds_max = [bounds.XMax, bounds.YMax, bounds.ZMax]
+
+    front_axis = "XYZ".index(obj.FrontDirection[1])
+    front_sign = 1 if obj.FrontDirection[0] == "+" else -1
+    front_vector = [0, 0, 0]
+    front_vector[front_axis] = front_sign
+
+    # Looking toward the equipment, right is local up crossed with front.
+    right_vector = [-front_vector[1], front_vector[0], 0]
+    right_axis = next(axis for axis, component in enumerate(right_vector) if component)
+    right_sign = right_vector[right_axis]
+
+    sides = [
+        ("Front", front_axis, front_sign, obj.FrontClearance.Value),
+        ("Back", front_axis, -front_sign, obj.BackClearance.Value),
+        ("Right", right_axis, right_sign, obj.RightClearance.Value),
+        ("Left", right_axis, -right_sign, obj.LeftClearance.Value),
+        ("Top", 2, 1, obj.TopClearance.Value),
+        ("Bottom", 2, -1, obj.BottomClearance.Value),
+    ]
+    prisms = {}
+
+    for side, axis, sign, clearance in sides:
+        if clearance <= 0:
+            continue
+        prism_min = list(bounds_min)
+        prism_max = list(bounds_max)
+        if sign < 0:
+            prism_max[axis] = bounds_min[axis]
+            prism_min[axis] -= clearance
+        else:
+            prism_min[axis] = bounds_max[axis]
+            prism_max[axis] += clearance
+        prisms[side] = (*prism_min, *prism_max)
+
+    return prisms
+
+
 if FreeCAD.GuiUp:
 
     class EquipmentTaskPanel(ArchComponent.ComponentOptionsTaskPanel):
@@ -146,6 +193,60 @@ class _Equipment(ArchComponent.Component):
                 ),
                 locked=True,
             )
+        if "TopClearance" not in pl:
+            obj.addProperty(
+                "App::PropertyLength",
+                "TopClearance",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Top equipment clearance"),
+            )
+        if "BottomClearance" not in pl:
+            obj.addProperty(
+                "App::PropertyLength",
+                "BottomClearance",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Bottom equipment clearance"),
+            )
+        if "FrontClearance" not in pl:
+            obj.addProperty(
+                "App::PropertyLength",
+                "FrontClearance",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Front equipment clearance"),
+            )
+        if "BackClearance" not in pl:
+            obj.addProperty(
+                "App::PropertyLength",
+                "BackClearance",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Back equipment clearance"),
+            )
+        if "LeftClearance" not in pl:
+            obj.addProperty(
+                "App::PropertyLength",
+                "LeftClearance",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Left equipment clearance"),
+            )
+        if "RightClearance" not in pl:
+            obj.addProperty(
+                "App::PropertyLength",
+                "RightClearance",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Right equipment clearance"),
+            )
+        if "FrontDirection" not in pl:
+            obj.addProperty(
+                "App::PropertyEnumeration",
+                "FrontDirection",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP(
+                    "App::Property",
+                    "The local horizontal direction considered the front of the equipment",
+                ),
+            )
+            obj.FrontDirection = ["-X", "+X", "-Y", "+Y"]
+            obj.FrontDirection = "-Y"
         obj.setEditorMode("VerticalArea", 2)
         obj.setEditorMode("HorizontalArea", 2)
         obj.setEditorMode("PerimeterLength", 2)
@@ -215,6 +316,26 @@ class _ViewProviderEquipment(ArchComponent.ViewProviderComponent):
 
         ArchComponent.ViewProviderComponent.__init__(self, vobj)
 
+    def setProperties(self, vobj):
+
+        ArchComponent.ViewProviderComponent.setProperties(self, vobj)
+        if "ShowClearances" not in vobj.PropertiesList:
+            vobj.addProperty(
+                "App::PropertyBool",
+                "ShowClearances",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "Show or hide the equipment clearance zones"),
+            )
+            vobj.ShowClearances = True
+        if "ClearanceColor" not in vobj.PropertiesList:
+            vobj.addProperty(
+                "App::PropertyColor",
+                "ClearanceColor",
+                "Equipment Clearance",
+                QT_TRANSLATE_NOOP("App::Property", "The color of the equipment clearance zones"),
+            )
+            vobj.ClearanceColor = (0.94, 0.5, 0.5)
+
     def getIcon(self):
 
         import Arch_rc
@@ -228,6 +349,7 @@ class _ViewProviderEquipment(ArchComponent.ViewProviderComponent):
     def attach(self, vobj):
 
         self.Object = vobj.Object
+        self.setProperties(vobj)
         from pivy import coin
 
         sep = coin.SoSeparator()
@@ -239,7 +361,16 @@ class _ViewProviderEquipment(ArchComponent.ViewProviderComponent):
         sep.addChild(symbol)
         rn = vobj.RootNode
         rn.addChild(sep)
+        self.clearanceSwitch = coin.SoSwitch()
+        self.clearanceSwitch.whichChild = coin.SO_SWITCH_NONE
+        rn.addChild(self.clearanceSwitch)
         ArchComponent.ViewProviderComponent.attach(self, vobj)
+        self._updateClearanceDisplay(vobj)
+
+    def onDocumentRestored(self, vobj):
+
+        self.setProperties(vobj)
+        self._updateClearanceDisplay(vobj)
 
     def updateData(self, obj, prop):
 
@@ -251,6 +382,148 @@ class _ViewProviderEquipment(ArchComponent.ViewProviderComponent):
                 self.coords.point.deleteValues(0)
         else:
             ArchComponent.ViewProviderComponent.updateData(self, obj, prop)
+            if prop in [
+                "Shape",
+                "Placement",
+                "TopClearance",
+                "BottomClearance",
+                "FrontClearance",
+                "BackClearance",
+                "LeftClearance",
+                "RightClearance",
+                "FrontDirection",
+            ]:
+                self._updateClearanceDisplay(obj.ViewObject)
+
+    def _updateClearanceDisplay(self, vobj):
+
+        if not hasattr(self, "clearanceSwitch"):
+            return
+
+        from pivy import coin
+
+        self.clearanceSwitch.removeAllChildren()
+        if not vobj.ShowClearances:
+            self.clearanceSwitch.whichChild = coin.SO_SWITCH_NONE
+            return
+
+        color = vobj.ClearanceColor
+        for bounds in _getClearancePrisms(vobj.Object).values():
+            xmin, ymin, zmin, xmax, ymax, zmax = bounds
+            points = [
+                (xmin, ymin, zmin),
+                (xmax, ymin, zmin),
+                (xmax, ymax, zmin),
+                (xmin, ymax, zmin),
+                (xmin, ymin, zmax),
+                (xmax, ymin, zmax),
+                (xmax, ymax, zmax),
+                (xmin, ymax, zmax),
+            ]
+            prism = coin.SoSeparator()
+            coordinates = coin.SoCoordinate3()
+            coordinates.point.setValues(0, points)
+            faces = coin.SoIndexedFaceSet()
+            face_indices = [
+                0,
+                3,
+                2,
+                1,
+                -1,
+                4,
+                5,
+                6,
+                7,
+                -1,
+                0,
+                1,
+                5,
+                4,
+                -1,
+                3,
+                7,
+                6,
+                2,
+                -1,
+                0,
+                4,
+                7,
+                3,
+                -1,
+                1,
+                2,
+                6,
+                5,
+                -1,
+            ]
+            faces.coordIndex.setValues(0, len(face_indices), face_indices)
+            face_material = coin.SoMaterial()
+            face_material.diffuseColor.setValue(color[:3])
+            face_material.transparency.setValue(0.75)
+            prism.addChild(face_material)
+            prism.addChild(coordinates)
+            prism.addChild(faces)
+
+            edges = coin.SoIndexedLineSet()
+            edge_indices = [
+                0,
+                1,
+                -1,
+                1,
+                2,
+                -1,
+                2,
+                3,
+                -1,
+                3,
+                0,
+                -1,
+                4,
+                5,
+                -1,
+                5,
+                6,
+                -1,
+                6,
+                7,
+                -1,
+                7,
+                4,
+                -1,
+                0,
+                4,
+                -1,
+                1,
+                5,
+                -1,
+                2,
+                6,
+                -1,
+                3,
+                7,
+                -1,
+            ]
+            edges.coordIndex.setValues(0, len(edge_indices), edge_indices)
+            edge_style = coin.SoDrawStyle()
+            edge_style.linePattern = 0x0F0F
+            edge_material = coin.SoMaterial()
+            edge_material.diffuseColor.setValue(color[:3])
+            edge_material.transparency.setValue(0)
+            edge_group = coin.SoSeparator()
+            edge_group.addChild(edge_material)
+            edge_group.addChild(edge_style)
+            edge_group.addChild(coordinates)
+            edge_group.addChild(edges)
+            prism.addChild(edge_group)
+            self.clearanceSwitch.addChild(prism)
+
+        self.clearanceSwitch.whichChild = coin.SO_SWITCH_ALL
+
+    def onChanged(self, vobj, prop):
+
+        if prop in ["ShowClearances", "ClearanceColor"]:
+            self._updateClearanceDisplay(vobj)
+        ArchComponent.ViewProviderComponent.onChanged(self, vobj, prop)
 
     def setEdit(self, vobj, mode):
         if mode != 0:
